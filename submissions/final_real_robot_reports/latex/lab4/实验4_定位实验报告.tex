@@ -1,0 +1,192 @@
+\documentclass[11pt,a4paper,fontset=fandol]{ctexart}
+
+\usepackage{geometry}
+\geometry{a4paper, left=2.2cm, right=2.2cm, top=2.2cm, bottom=2.2cm, headheight=14pt}
+\usepackage{setspace}
+\linespread{1.05}
+\usepackage{indentfirst}
+\setlength{\parindent}{2em}
+\emergencystretch=2em
+\sloppy
+
+\usepackage{xcolor}
+\definecolor{themecolor}{RGB}{40,90,140}
+\definecolor{codebg}{RGB}{248,248,245}
+
+\usepackage{graphicx}
+\graphicspath{{results/}}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{caption}
+\captionsetup{font=small,labelfont={bf,color=themecolor}}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{array}
+\usepackage{verbatim}
+\usepackage{hyperref}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=themecolor,
+  citecolor=themecolor,
+  urlcolor=themecolor!70!black,
+}
+
+\usepackage{titlesec}
+\titleformat{\section}
+  {\color{themecolor}\bfseries\fontsize{13}{16}\selectfont}
+  {\thesection}{0.6em}{}
+\titlespacing*{\section}{0pt}{0.9em}{0.35em}
+
+\titleformat{\subsection}
+  {\color{themecolor!85!black}\bfseries\fontsize{11.5}{14}\selectfont}
+  {\thesubsection}{0.6em}{}
+\titlespacing*{\subsection}{0pt}{0.55em}{0.15em}
+
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.4pt}
+\lhead{\small\color{black!55} 定位实验报告}
+\rhead{\small\color{black!55} 人工智能 2302}
+\cfoot{\small\color{black!55}\thepage}
+
+\fancypagestyle{plain}{
+  \fancyhf{}
+  \renewcommand{\headrulewidth}{0pt}
+  \cfoot{\small\color{black!55}\thepage}
+}
+
+\usepackage{mdframed}
+\BeforeBeginEnvironment{verbatim}{
+  \begin{mdframed}[
+    backgroundcolor=codebg,
+    linecolor=themecolor!30,
+    linewidth=0.5pt,
+    innerleftmargin=10pt,
+    innerrightmargin=8pt,
+    innertopmargin=6pt,
+    innerbottommargin=4pt,
+    skipabove=8pt,
+    skipbelow=8pt,
+    roundcorner=2pt,
+  ]
+}
+\AfterEndEnvironment{verbatim}{\end{mdframed}}
+
+\setCJKmonofont{Arial Unicode MS}
+
+\title{\bfseries 定位实验报告}
+\author{人工智能2302 \quad 蒋梓轩\\
+人工智能2302 \quad 汪翌秦\\
+人工智能2302 \quad 孙靖淞}
+\date{2026 年 5 月 29 日}
+
+\begin{document}
+
+\maketitle
+
+\section{实验目的}
+
+本次实验在此前构建并保存的一张静态栅格地图基础上，使用 \verb|map_server|、RF2O 激光里程计和 AMCL 完成移动机器人定位。实验的核心任务是让机器人能够在已知地图中估计自身位姿，并在 RViz 中观察初始位姿设置、激光与地图对齐以及粒子云重采样的过程。需要说明的是，后续实验为了提高导航区域覆盖质量，重新构建了另一张地图，因此实验 5 中的可视化地图与本节定位截图中的地图并非同一张。
+
+通过本实验，需要掌握四个重点：第一，理解 \verb|map|、\verb|odom| 和 \verb|base_footprint| 三个坐标系的分工；第二，理解 AMCL 粒子滤波如何结合运动模型和激光观测模型估计位姿；第三，掌握 \verb|2D Pose Estimate| 初始化位姿、观察 \verb|/particlecloud| 和检查激光地图对齐的方法；第四，验证定位结果是否能够为实验 5 中的路径规划提供可靠起点。
+
+\section{实验原理}
+
+AMCL 是基于粒子滤波的二维定位算法。每个粒子表示机器人可能处于的一个位姿，运动模型根据里程计或激光里程计传播粒子，观测模型根据激光扫描与静态地图的匹配程度更新粒子权重。权重高的粒子被保留和复制，权重低的粒子逐渐被淘汰。随着机器人运动和观测增多，粒子云会逐渐收缩到真实位姿附近。
+
+定位阶段的坐标系关系非常关键。\verb|map| 是全局静态地图坐标系，允许定位算法对累计误差进行修正；\verb|odom| 是局部连续坐标系，短时间内平滑但长期会漂移；\verb|base_footprint| 是机器人底盘坐标系。AMCL 通常发布 \verb|map -> odom|，底盘里程计或 RF2O 发布 \verb|odom -> base_footprint|。这样的链式结构既能保留局部运动连续性，又能通过地图匹配修正全局漂移。
+
+\begin{table}[H]
+  \centering
+  \caption{实验 4 关键模块与作用}
+  \begin{tabular}{lll}
+    \toprule
+    模块 & 主要输入 & 输出或作用 \\
+    \midrule
+    \verb|map_server| & \verb|nav.yaml|、\verb|nav.pgm| & 发布静态地图 \verb|/map| \\
+    RF2O & 连续激光扫描 & 估计局部里程计运动 \\
+    AMCL & 静态地图、激光、里程计 & 发布 \verb|map -> odom| 定位修正 \\
+    RViz & Map、LaserScan、TF、PoseArray & 显示定位状态和粒子云 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{实验步骤与结果分析}
+
+\subsection{启动地图与定位节点}
+
+定位实验启动命令如下：
+
+\begin{verbatim}
+roslaunch ebot_bringup bringup.launch
+roslaunch ebot_bringup test_amcl.launch
+rviz
+\end{verbatim}
+
+\verb|test_amcl.launch| 包含三部分：首先启动 \verb|map_server|，加载此前定位实验使用的 \verb|nav.yaml| 和 \verb|nav.pgm| 并发布 \verb|/map|；其次启动 \verb|nav01_rf2o.launch|，根据连续激光扫描估计局部运动；最后启动 \verb|nav01_amcl.launch|，加载 \verb|amcl_params.yaml| 并运行粒子滤波定位。
+
+RViz 中添加 Map、LaserScan、TF、RobotModel 和 PoseArray。其中 PoseArray 订阅 \verb|/particlecloud|，用于观察 AMCL 粒子云。图 \ref{fig:lab4-video-flow} 展示了定位实验的主要过程：先在此前定位地图上给出初始位姿，再观察粒子云向机器人附近集中，并在机器人移动到另一位置后继续跟踪定位状态。
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab4_old_initial_pose.png}
+    \caption{设置初始位姿}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab4_old_particle_concentrated.png}
+    \caption{粒子云局部集中}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab4_old_tracking_position.png}
+    \caption{移动后的定位跟踪}
+  \end{subfigure}
+  \caption{实验 4 定位截图：此前定位地图中的初始位姿设置与 AMCL 粒子云跟踪过程。}
+  \label{fig:lab4-video-flow}
+\end{figure}
+
+图 \ref{fig:lab4-video-flow} 使用的是定位实验早期构建的地图，后续路径规划与综合导航实验为了获得更完整的实车环境覆盖，重新进行了一次建图。因此，本节重点验证 AMCL 的定位流程和判断方法，不将该地图与实验 5 的导航地图直接做一一对应比较。
+
+\subsection{初始位姿估计}
+
+刚启动 AMCL 时，如果没有足够准确的先验位姿，粒子云会分布在较大范围内，表示机器人位置不确定。此时可以使用 RViz 工具栏中的 \verb|2D Pose Estimate| 在地图上给出近似初始位置和朝向。该工具会向 \verb|/initialpose| 发布带协方差的位姿消息，AMCL 据此重新初始化粒子。
+
+粒子云初始分布较分散不是错误，而是表示算法仍保留多个可能位姿。随着机器人继续运动，激光扫描与地图边界不断匹配，错误位置的粒子权重降低，正确位置附近的粒子会逐渐占主导。从图 \ref{fig:lab4-video-flow} 可以看出，给出初始位姿后粒子云逐步向机器人附近集中；机器人移动到另一位置后，粒子云仍能围绕新的位姿进行跟踪，说明 AMCL 已能够利用地图和激光观测维持定位估计。
+
+\subsection{粒子云调整与定位判断}
+
+机器人小幅移动或转动后，AMCL 根据运动模型传播粒子，并根据激光观测模型更新权重。当激光扫描与地图障碍物边界匹配较好时，粒子权重会向更合理的位姿区域集中。本次定位截图中，粒子云能够随位姿变化重新集中到机器人附近，说明定位结果具备可用性；但实车环境仍会受到雷达噪声、局部结构相似和地面打滑影响，导航前仍需结合激光与地图贴合情况继续判断。
+
+判断定位是否可靠不能只看机器人模型的位置，也不能只看某一帧粒子云，还要同时检查三项指标：第一，粒子云是否逐步向机器人附近集中；第二，激光扫描是否贴合地图中墙体和障碍物边界；第三，TF 树是否包含 \verb|map -> odom -> base_footprint -> laser_link| 且没有明显跳变。若粒子云仍然大范围分布，应继续低速移动并增加观测角度，直到定位结果更加稳定后再作为导航起点。
+
+\subsection{参数影响分析}
+
+\verb|amcl_params.yaml| 中 \verb|min_particles| 和 \verb|max_particles| 控制粒子数量范围。粒子数量越多，全局定位能力越强，但计算量也越大。\verb|laser_model_type: likelihood_field| 表示采用似然场模型评价激光与地图的匹配程度；\verb|update_min_d| 和 \verb|update_min_a| 分别控制机器人平移和旋转达到一定阈值后才触发滤波更新。
+
+若粒子云长期不收敛，需要检查地图是否与实际场地一致、雷达扫描方向是否正确、\verb|odom -> base_footprint| 是否连续、初始位姿是否偏差过大。若定位结果发生跳变，可能是地图局部结构相似、雷达观测不足或机器人突然运动过快导致观测模型误判。
+
+\section{思考题}
+
+\textbf{1. 请分析 \texttt{map}、\texttt{odom}、\texttt{base\_footprint} 的含义、变换关系和数据传递逻辑。}
+\verb|map| 是全局静态地图坐标系，原点由保存地图时的 \verb|nav.yaml| 决定，适合表达导航目标、全局路径和机器人在地图中的绝对位姿。\verb|odom| 是局部连续坐标系，由底盘里程计或 RF2O 维护，短时间内运动连续、适合控制，但长期会累计漂移。\verb|base_footprint| 是机器人底盘在地面投影的坐标系，用来表示机器人本体位置。定位链路中，里程计或 RF2O 提供 \verb|odom -> base_footprint|，AMCL 根据激光与地图匹配结果估计全局修正并发布 \verb|map -> odom|。查询 \verb|map -> base_footprint| 时，TF 会把两段变换组合起来，得到机器人在地图中的当前位姿。
+
+\textbf{2. 为什么 TF 树必须是 \texttt{map -> odom -> base\_footprint}，AMCL 为什么不直接发布 \texttt{map -> base\_footprint}？}
+导航系统需要同时满足“全局可校正”和“局部连续控制”两个要求。\verb|odom -> base_footprint| 由里程计连续发布，适合局部控制器计算速度，因为它不会因为地图匹配修正而突然跳变；\verb|map -> odom| 由 AMCL 发布，用来吸收全局定位修正和里程计累计误差。如果 AMCL 直接发布 \verb|map -> base_footprint|，机器人底盘坐标在全局地图中可能随粒子滤波修正发生跳变，局部规划器和底盘控制会失去连续参考。同时 TF 要求每个坐标系只有一个父坐标系，若 AMCL 和里程计同时发布到 \verb|base_footprint|，会造成 TF 冲突。因此标准结构是 \verb|map -> odom -> base_footprint|。
+
+\textbf{3. 轮式里程计、AMCL、Gmapping/Hector 等 SLAM 算法分别发布哪些 TF？}
+轮式里程计或激光里程计通常发布 \verb|odom -> base_footprint|，表示机器人相对于局部里程计原点的连续运动；在本项目的 RF2O 配置中可根据 \verb|publish_tf| 参数决定是否发布该 TF，若系统已有底盘里程计发布，则应避免重复发布。AMCL 订阅 \verb|/map|、\verb|/scan| 和里程计相关 TF，主要发布 \verb|map -> odom|，把全局地图修正叠加到局部里程计坐标系上。Gmapping 在建图时使用 \verb|odom -> base_footprint| 和激光扫描估计地图，同时发布 \verb|map -> odom|。Hector Mapping 更依赖激光扫描匹配，根据配置发布 \verb|map| 到 \verb|odom| 或 \verb|scanmatcher_frame/base_frame| 的关系；本实验配置中使用 \verb|base_footprint| 作为底盘参考，并通过扫描匹配维护地图坐标下的位姿关系。
+
+\textbf{4. 能否使用 \texttt{rf2o\_laser\_odometry} 与 \texttt{gmapping} 完成实车建图？如果可以，请说明步骤；如果不可以，请说明原因。}
+可以，但前提是 RF2O 输出的局部运动估计足够连续、TF 不冲突，并且 \verb|gmapping| 能正确获取 \verb|odom -> base_footprint|。具体步骤为：先启动底盘、激光雷达和静态 TF，确保 \verb|base_footprint -> laser_link| 正确；再启动 \verb|rf2o_laser_odometry|，使其发布里程计消息，必要时设置 \verb|publish_tf=true| 发布 \verb|odom -> base_footprint|；然后启动 \verb|slam_gmapping|，设置 \verb|base_frame=base_footprint|、\verb|odom_frame=odom|，并订阅 \verb|/scan|；最后低速遥控机器人覆盖场地并使用 \verb|map_server| 保存地图。需要注意的是，如果 RF2O 估计跳变、场地几何特征不足，或系统中已有其他节点重复发布 \verb|odom -> base_footprint|，Gmapping 的粒子滤波会受到影响，地图可能出现漂移和重影。因此本实验实车最终采用对里程计依赖更弱的 Hector Mapping 更稳妥。
+
+\section{结论}
+
+本次实验完成了静态地图加载、RF2O 激光里程计启动和 AMCL 粒子滤波定位。实验结果显示，在地图、雷达扫描和 TF 链路正确的条件下，AMCL 能够根据初始位姿、运动模型和激光观测持续更新机器人位姿估计。视频中粒子云仍存在较大分布范围，因此实际导航前还需要继续低速移动、增加观测并确认激光扫描与地图边界贴合，再将定位结果作为实验 5 自主导航的输入。
+
+\end{document}

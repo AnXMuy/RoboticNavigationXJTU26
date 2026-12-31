@@ -1,0 +1,239 @@
+\documentclass[11pt,a4paper,fontset=fandol]{ctexart}
+
+\usepackage{geometry}
+\geometry{a4paper, left=2.2cm, right=2.2cm, top=2.2cm, bottom=2.2cm, headheight=14pt}
+\usepackage{setspace}
+\linespread{1.05}
+\usepackage{indentfirst}
+\setlength{\parindent}{2em}
+\emergencystretch=2em
+\sloppy
+
+\usepackage{xcolor}
+\definecolor{themecolor}{RGB}{40,90,140}
+\definecolor{codebg}{RGB}{248,248,245}
+
+\usepackage{graphicx}
+\graphicspath{{results/}}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{caption}
+\captionsetup{font=small,labelfont={bf,color=themecolor}}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{array}
+\usepackage{verbatim}
+\usepackage{hyperref}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=themecolor,
+  citecolor=themecolor,
+  urlcolor=themecolor!70!black,
+}
+
+\usepackage{titlesec}
+\titleformat{\section}
+  {\color{themecolor}\bfseries\fontsize{13}{16}\selectfont}
+  {\thesection}{0.6em}{}
+\titlespacing*{\section}{0pt}{0.9em}{0.35em}
+
+\titleformat{\subsection}
+  {\color{themecolor!85!black}\bfseries\fontsize{11.5}{14}\selectfont}
+  {\thesubsection}{0.6em}{}
+\titlespacing*{\subsection}{0pt}{0.55em}{0.15em}
+
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.4pt}
+\lhead{\small\color{black!55} 地图构建实验报告}
+\rhead{\small\color{black!55} 人工智能 2302}
+\cfoot{\small\color{black!55}\thepage}
+
+\fancypagestyle{plain}{
+  \fancyhf{}
+  \renewcommand{\headrulewidth}{0pt}
+  \cfoot{\small\color{black!55}\thepage}
+}
+
+\usepackage{mdframed}
+\BeforeBeginEnvironment{verbatim}{
+  \begin{mdframed}[
+    backgroundcolor=codebg,
+    linecolor=themecolor!30,
+    linewidth=0.5pt,
+    innerleftmargin=10pt,
+    innerrightmargin=8pt,
+    innertopmargin=6pt,
+    innerbottommargin=4pt,
+    skipabove=8pt,
+    skipbelow=8pt,
+    roundcorner=2pt,
+  ]
+}
+\AfterEndEnvironment{verbatim}{\end{mdframed}}
+
+\setCJKmonofont{Arial Unicode MS}
+
+\title{\bfseries 地图构建实验报告}
+\author{人工智能2302 \quad 蒋梓轩\\
+人工智能2302 \quad 汪翌秦\\
+人工智能2302 \quad 孙靖淞}
+\date{2026 年 5 月 29 日}
+
+\begin{document}
+
+\maketitle
+
+\section{实验目的}
+
+本次实验围绕移动机器人的二维地图构建展开，目标是在 ROS Noetic 环境中利用激光雷达数据生成可供后续定位与导航使用的占据栅格地图。实验包含仿真建图和实车建图两部分：仿真中通过 Gazebo 提供稳定可复现的室内环境，并使用 \verb|gmapping| 构建地图；实车中启动底盘、激光雷达和静态 TF 后，使用 \verb|hector_mapping| 对真实实验场地进行扫描建图。
+
+通过本实验，需要掌握四个重点：第一，理解 \verb|/scan|、TF 和 \verb|/map| 在建图过程中的作用；第二，理解 Gazebo、RViz 和 URDF/Xacro 在仿真建图中的分工；第三，掌握 \verb|gmapping| 与 \verb|hector_mapping| 的基本使用流程；第四，能够使用 \verb|map_server| 保存 \verb|nav.pgm| 和 \verb|nav.yaml|，为实验 4 的 AMCL 定位和实验 5 的导航规划提供静态地图。
+
+\section{实验原理}
+
+二维栅格地图将连续空间离散成固定分辨率的网格，每个网格记录该区域为空闲、占据或未知的概率。激光雷达发布的 \verb|/scan| 是以雷达坐标系为参考的距离测量，建图算法需要借助机器人运动估计和 TF 坐标变换，把不同时间的扫描数据投影到统一的 \verb|map| 坐标系中。随着机器人移动并观察更多区域，墙体、障碍物和空闲通道会逐渐在地图中稳定下来。
+
+仿真建图使用 \verb|slam_gmapping|。该算法结合轮式里程计和激光扫描，通过粒子滤波估计机器人轨迹，并把扫描结果写入地图。实车建图使用 \verb|hector_mapping|，它更依赖激光扫描匹配，对高频雷达较友好，在轮式里程计误差较大或暂时不稳定时仍能得到可用地图。两种算法的输入不同、侧重点不同，但最终都服务于同一目标：得到后续定位和导航可加载的静态栅格地图。
+
+\begin{table}[H]
+  \centering
+  \caption{实验 3 关键模块与作用}
+  \begin{tabular}{lll}
+    \toprule
+    模块 & 主要输入 & 输出或作用 \\
+    \midrule
+    Gazebo/robot\_sim & 机器人模型、仿真世界 & 提供仿真运动和激光数据 \\
+    \verb|gmapping| & \verb|/scan|、TF/里程计 & 构建仿真栅格地图 \\
+    \verb|hector_mapping| & \verb|/scan|、雷达坐标关系 & 构建实车实验场地地图 \\
+    \verb|map_server| & \verb|/map| & 保存 \verb|nav.pgm| 和 \verb|nav.yaml| \\
+    RViz & ROS 话题和 TF & 可视化地图、激光和机器人模型 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\section{实验步骤与结果分析}
+
+\subsection{仿真环境加载}
+
+实验首先在 catkin 工作空间中编译并加载环境：
+
+\begin{verbatim}
+cd ~/catkin_ws
+catkin_make
+source devel/setup.bash
+\end{verbatim}
+
+随后启动仿真环境与建图节点：
+
+\begin{verbatim}
+roslaunch ebot_bringup bringup.launch simulation:=true
+roslaunch ebot_bringup slam_gmapping.launch
+rosrun teleop_twist_keyboard teleop_twist_keyboard.py
+\end{verbatim}
+
+\verb|bringup.launch| 在仿真模式下会加载 Gazebo 世界、机器人模型、关节状态发布节点、机器人状态发布节点和 RViz。RViz 中添加 RobotModel、TF、LaserScan 和 Map 后，可以观察机器人模型、激光扫描和地图增长情况。图 \ref{fig:gazebo} 显示了仿真场景，环境中包含墙体、圆柱和方块障碍物，适合验证二维建图效果。
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.86\linewidth]{lab34_gazebo_environment.png}
+  \caption{Gazebo 仿真环境与机器人模型。}
+  \label{fig:gazebo}
+\end{figure}
+
+\subsection{仿真地图构建}
+
+启动 \verb|slam_gmapping| 后，通过键盘遥控机器人沿房间边界、障碍物附近和开阔区域低速运动。建图时不宜长时间高速旋转，否则相邻扫描之间的匹配关系会变差；也不宜只在单一区域来回移动，否则地图会缺少足够覆盖。较好的操作方式是先沿外圈扫出主要边界，再补充障碍物附近和通道区域。
+
+从 RViz 中可以看到，未知区域随着机器人运动逐渐被更新为空闲区或障碍区。最终结果中墙体轮廓较连续，障碍物边缘基本可辨认，说明 \verb|/scan|、里程计、TF 和 \verb|gmapping| 之间的数据链路已经打通。图 \ref{fig:simmap} 为保存前后的仿真地图效果，图 \ref{fig:lab3-video-process} 则截取自建图视频，展示了地图覆盖范围和观察视野随机器人运动变化的过程。
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.86\linewidth]{lab34_final_sim_map.png}
+  \caption{RViz 中显示的仿真建图结果。}
+  \label{fig:simmap}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}{0.48\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab3_process_crop_000005.jpg}
+    \caption{初始视野：已有局部轮廓}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}{0.48\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab3_process_crop_000230.jpg}
+    \caption{左侧扫描范围增强}
+  \end{subfigure}
+
+  \vspace{0.4em}
+  \begin{subfigure}{0.48\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab3_process_crop_000515.jpg}
+    \caption{右侧通道区域展开}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}{0.48\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab3_process_crop_000720.jpg}
+    \caption{后段视野：整体范围更完整}
+  \end{subfigure}
+  \caption{实验 3 建图视频截图：地图覆盖范围与视野变化。}
+  \label{fig:lab3-video-process}
+\end{figure}
+
+\subsection{实车 Hector 建图}
+
+实车建图先启动底盘、雷达和静态 TF：
+
+\begin{verbatim}
+roslaunch ebot_bringup bringup.launch
+roslaunch ebot_bringup slam_hector.launch
+rosrun teleop_twist_keyboard teleop_twist_keyboard.py
+\end{verbatim}
+
+实车中，激光雷达由 \verb|ydlidar_ros_driver| 发布 \verb|/scan|，\verb|static_tf.launch| 发布 \verb|base_footprint -> base_link -> laser_link|。其中雷达静态 TF 是建图能否正确的关键。如果雷达相对底盘的平移或旋转设置错误，扫描点会被投影到错误位置，表现为墙体重影、地图变形或局部闭合失败。
+
+\verb|hector_mapping.yaml| 中将 \verb|map_frame| 设置为 \verb|map|，\verb|base_frame| 设置为 \verb|base_footprint|，地图分辨率为 0.05 m，并设置了地图更新距离阈值和角度阈值。实车运动时应保持速度较低，并尽量从多个角度观察墙面和障碍物。图 \ref{fig:lab3-video-final} 显示了建图视频后段状态，地图边界随机器人运动逐步扩展并趋于稳定。
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.86\linewidth]{lab3_video_0640.jpg}
+  \caption{建图视频后段截图：地图轮廓基本稳定，激光扫描与墙面边界保持贴合。}
+  \label{fig:lab3-video-final}
+\end{figure}
+
+\subsection{地图保存与质量检查}
+
+建图完成后，使用 \verb|map_server| 保存地图：
+
+\begin{verbatim}
+cd src/ebot_bringup/maps
+rosrun map_server map_saver -f nav
+\end{verbatim}
+
+保存结果包括 \verb|nav.pgm| 和 \verb|nav.yaml|。其中 \verb|nav.pgm| 保存占据栅格图像，\verb|nav.yaml| 记录地图分辨率、原点和阈值。本项目中地图分辨率为 0.05 m/cell，后续实验 4 和实验 5 均复用该地图。
+
+地图质量主要从三方面检查：第一，墙体边界是否连续，障碍物轮廓是否清楚；第二，RViz 中激光扫描是否与地图边界基本贴合；第三，保存后的 \verb|nav.yaml| 是否正确引用 \verb|nav.pgm|。若地图中出现大面积重影，需要优先检查雷达方向和静态 TF；若局部空洞过多，应增加机器人覆盖范围；若地图边缘噪声较多，应减少人员移动和临时障碍物干扰。图 \ref{fig:lab3-video-process} 和图 \ref{fig:lab3-video-final} 展示了地图从逐步生成到后段稳定的过程。
+
+\section{思考题}
+
+\textbf{1. 请结合实验内容分析 URDF、RViz、Gazebo 在机器人仿真实验中的作用，并比较 RViz 与 Gazebo 的区别。}
+URDF/Xacro 描述机器人结构，包括 link、joint、碰撞模型、惯性参数和传感器安装关系，是机器人模型和 TF 树的基础。Gazebo 根据 URDF/Xacro、世界文件和插件进行物理仿真，负责生成机器人运动、碰撞、激光雷达等传感器数据。RViz 不做物理仿真，它主要显示 ROS 系统中已经发布出来的数据，例如 RobotModel、TF、LaserScan、Map 和 Path。简单来说，Gazebo 更像实验环境和传感器数据来源，RViz 更像系统状态观察窗口。建图时 Gazebo 提供可重复的室内环境，RViz 用来检查地图、激光和坐标变换是否一致。
+
+\textbf{2. 如果建图时 \texttt{base\_footprint} 到雷达坐标系的静态 TF 设置错误，会对地图造成什么影响？}
+如果 \verb|base_footprint| 到 \verb|laser_link| 的平移或旋转设置错误，SLAM 算法会把激光点投影到错误位置。误差较小时，地图中墙体会变厚、障碍物边缘会发虚；误差较大时，不同角度采集到的同一面墙会被画成多条墙，产生重影、扭曲和局部错位。严重时扫描匹配会持续失败，机器人位姿估计跟着漂移，最终保存的 \verb|nav.pgm| 与真实场地不一致，后续 AMCL 定位和导航也会出现激光无法贴合地图的问题。因此实车建图前必须确认雷达安装方向、坐标轴方向和静态 TF 发布值。
+
+\textbf{3. 为什么本实验实车建图使用 \texttt{hector\_mapping}？请比较 \texttt{hector\_mapping} 与 \texttt{gmapping}，并说明二者订阅和发布的 TF 关系。}
+\verb|gmapping| 使用 Rao-Blackwellized Particle Filter 结合里程计与激光扫描进行 SLAM，通常要求 \verb|odom -> base_footprint| 里程计连续、稳定，再由算法估计并发布 \verb|map -> odom|，最终形成 \verb|map -> odom -> base_footprint -> laser_link| 的 TF 链。它适合仿真环境或轮式里程计质量较好的平台。
+
+\verb|hector_mapping| 主要依靠高频激光扫描匹配估计位姿，对轮式里程计依赖较弱，因此更适合本实验实车场景：小车底盘里程计可能受打滑、地面摩擦和控制延迟影响，而激光雷达在室内墙面环境中能提供较稳定的几何约束。Hector 会订阅 \verb|/scan| 以及雷达到底盘的静态 TF，并根据配置发布地图相关 TF。本项目中配置了 \verb|map_frame=map|、\verb|base_frame=base_footprint|、\verb|odom_frame=base_footprint| 和 \verb|pub_map_odom_transform=true|，同时使用 \verb|scanmatcher_frame| 表示扫描匹配估计位姿。这样可以在没有高质量轮式里程计的情况下完成实车地图构建。
+
+\section{结论}
+
+本次实验完成了仿真和实车场景下的二维地图构建。仿真中通过 \verb|gmapping| 得到了结构清晰的室内栅格地图；实车中通过 \verb|hector_mapping| 完成真实场地扫描，并保存为 \verb|nav.pgm| 与 \verb|nav.yaml|。实验说明，地图质量高度依赖雷达数据、TF 关系、运动覆盖范围和参数设置。保存后的静态地图成为实验 4 AMCL 定位和实验 5 自主导航的基础。
+
+\end{document}
