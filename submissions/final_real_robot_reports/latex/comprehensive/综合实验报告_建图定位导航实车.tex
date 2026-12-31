@@ -1,0 +1,366 @@
+\documentclass[11pt,a4paper,fontset=fandol]{ctexart}
+
+% ====== 版面 ======
+\usepackage{geometry}
+\geometry{a4paper, left=2.2cm, right=2.2cm, top=2.2cm, bottom=2.2cm, headheight=14pt}
+\usepackage{setspace}
+\linespread{1.05}
+\usepackage{indentfirst}
+\setlength{\parindent}{2em}
+\emergencystretch=2em
+\sloppy
+
+% ====== 颜色 ======
+\usepackage{xcolor}
+\definecolor{themecolor}{RGB}{40,90,140}
+\definecolor{codebg}{RGB}{248,248,245}
+
+% ====== 图、表、数学 ======
+\usepackage{graphicx}
+\graphicspath{{results/}}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{caption}
+\captionsetup{font=small,labelfont={bf,color=themecolor}}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{array}
+\usepackage{makecell}
+\usepackage{verbatim}
+
+% ====== 链接 ======
+\usepackage{hyperref}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=themecolor,
+  citecolor=themecolor,
+  urlcolor=themecolor!70!black,
+}
+
+% ====== 章节样式 ======
+\usepackage{titlesec}
+\titleformat{\section}
+  {\color{themecolor}\bfseries\fontsize{13}{16}\selectfont}
+  {\thesection}{0.6em}{}
+\titlespacing*{\section}{0pt}{0.9em}{0.35em}
+
+\titleformat{\subsection}
+  {\color{themecolor!85!black}\bfseries\fontsize{11.5}{14}\selectfont}
+  {\thesubsection}{0.6em}{}
+\titlespacing*{\subsection}{0pt}{0.55em}{0.15em}
+
+% ====== 页眉页脚 ======
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.4pt}
+\lhead{\small\color{black!55} 综合实验报告}
+\rhead{\small\color{black!55} 人工智能 2302}
+\cfoot{\small\color{black!55}\thepage}
+
+\fancypagestyle{plain}{
+  \fancyhf{}
+  \renewcommand{\headrulewidth}{0pt}
+  \cfoot{\small\color{black!55}\thepage}
+}
+
+% ====== 代码块加浅色边框 ======
+\usepackage{mdframed}
+\BeforeBeginEnvironment{verbatim}{
+  \begin{mdframed}[
+    backgroundcolor=codebg,
+    linecolor=themecolor!30,
+    linewidth=0.5pt,
+    innerleftmargin=10pt,
+    innerrightmargin=8pt,
+    innertopmargin=6pt,
+    innerbottommargin=4pt,
+    skipabove=8pt,
+    skipbelow=8pt,
+    roundcorner=2pt,
+  ]
+}
+\AfterEndEnvironment{verbatim}{\end{mdframed}}
+
+\setCJKmonofont{Arial Unicode MS}
+
+\title{\bfseries 综合实验报告：移动机器人实车建图、定位与导航}
+\author{人工智能2302 \quad 蒋梓轩\\
+人工智能2302 \quad 汪翌秦\\
+人工智能2302 \quad 孙靖淞}
+\date{2026 年 6 月 11 日}
+
+\begin{document}
+
+\maketitle
+
+\section{综合实验目标}
+
+本综合实验把实验 3、实验 4 和实验 5 串成一条完整的实车自主导航链路：先在真实场地中使用激光雷达构建二维栅格地图，再基于保存地图使用 AMCL 完成机器人定位，最后启动 \verb|move_base|，在 RViz 中发布导航目标，使机器人能够规划路径、跟踪路径并对局部障碍物做出避让。
+
+从系统角度看，三个实验分别解决移动机器人导航中的三个基本问题。建图回答“环境是什么样”，定位回答“机器人在地图中的哪里”，导航回答“如何从当前位置安全到达目标点”。这三个问题必须按顺序闭合：没有地图，AMCL 缺少匹配对象；没有稳定定位，全局规划不知道起点；没有代价地图和局部规划，机器人无法把目标点转化为实时速度控制。
+
+本项目最终源码和地图均位于 GitHub 仓库主分支的 \verb|src| 目录中，仓库地址为 \url{https://github.com/AnXMuy/RoboticNavigationXJTU26}。核心运行包为 \verb|ebot_bringup|、\verb|ebot_navigation|、\verb|ebot_sensors| 和底盘相关包。地图文件为 \verb|src/ebot_bringup/maps/nav.pgm| 与 \verb|src/ebot_bringup/maps/nav.yaml|。
+
+\section{系统总体架构}
+
+实车系统由底盘、激光雷达、ROS 节点和可视化工具组成。底盘驱动负责接收 \verb|/cmd_vel| 并发布里程计或底盘状态；激光雷达驱动发布 \verb|/scan|；TF 系统维护机器人底盘、车体和雷达之间的坐标关系；建图、定位和导航节点在这些基础数据上运行。RViz 作为统一观察和交互界面，用于查看地图、激光、粒子云、TF、代价地图和路径，也用于发布初始位姿与导航目标。
+
+\begin{table}[H]
+  \centering
+  \caption{综合实验中主要模块及数据关系}
+  \begin{tabular}{p{0.24\linewidth}p{0.31\linewidth}p{0.34\linewidth}}
+    \toprule
+    阶段 & 关键节点/文件 & 输出或作用 \\
+    \midrule
+    建图 & \verb|slam_hector.launch|、\verb|/scan|、静态 TF & 生成二维占据栅格地图，保存为 \verb|nav.pgm| 与 \verb|nav.yaml| \\
+    定位 & \verb|map_server|、RF2O、AMCL & 发布静态地图，估计 \verb|map -> odom|，形成全局位姿 \\
+    导航 & \verb|move_base|、全局/局部代价地图、局部规划器 & 接收目标点，规划路径，并发布 \verb|/cmd_vel| 控制底盘 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+整个导航链路可以概括为：激光雷达发布 \verb|/scan|，TF 提供雷达和底盘之间的空间关系，SLAM 节点将扫描融合为静态地图；定位阶段由 \verb|map_server| 发布该地图，AMCL 根据激光和地图匹配估计机器人在地图中的位置；导航阶段由 \verb|move_base| 构建代价地图，全局规划器生成宏观路径，局部规划器输出速度指令，最终由底盘执行运动。
+
+其中 TF 是贯穿始终的骨架。建图阶段需要知道每帧激光扫描相对于底盘的位置；定位阶段需要把激光扫描投影到地图中进行匹配；导航阶段需要把机器人当前位置、目标点、代价地图和控制指令统一到 \verb|map|、\verb|odom| 和 \verb|base_footprint| 这些坐标系下。如果 TF 不完整或方向错误，后续算法即使参数正确也无法得到稳定结果。
+
+\section{怎么建图}
+
+\subsection{实车启动与雷达数据}
+
+实车建图首先启动硬件和基础 ROS 节点：
+
+\begin{verbatim}
+roslaunch ebot_bringup bringup.launch
+\end{verbatim}
+
+在非仿真模式下，\verb|bringup.launch| 会包含三个部分：\verb|static_tf.launch| 发布底盘到车体、车体到雷达的静态变换；\verb|turn_on_wheeltec_robot.launch| 启动底盘驱动；\verb|my_lidar.launch| 启动 YDLidar 驱动并发布 \verb|/scan|。其中 \verb|my_lidar.launch| 将雷达坐标系设为 \verb|laser_link|，扫描范围为 -180 到 180 度，频率为 10 Hz，最大量程为 8 m。雷达数据是建图、定位和避障共同依赖的主要外部感知来源。
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}{0.48\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab3_process_crop_000005.jpg}
+    \caption{初始视野：已有局部轮廓}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}{0.48\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab3_process_crop_000230.jpg}
+    \caption{左侧扫描范围增强}
+  \end{subfigure}
+
+  \vspace{0.35em}
+  \begin{subfigure}{0.48\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab3_process_crop_000515.jpg}
+    \caption{右侧通道区域展开}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}{0.48\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab3_process_crop_000720.jpg}
+    \caption{后段视野：整体范围更完整}
+  \end{subfigure}
+  \caption{建图视频截图：地图覆盖范围与视野变化。}
+\end{figure}
+
+\subsection{Hector 建图流程}
+
+实车建图使用：
+
+\begin{verbatim}
+roslaunch ebot_bringup slam_hector.launch
+rosrun teleop_twist_keyboard teleop_twist_keyboard.py
+\end{verbatim}
+
+\verb|slam_hector.launch| 默认加载 \verb|hector_mapping.yaml|。该配置中 \verb|map_frame| 为 \verb|map|，\verb|base_frame| 为 \verb|base_footprint|，地图分辨率为 0.05 m，地图尺寸为 2048，并开启 \verb|pub_map_odom_transform|。Hector 主要利用连续激光扫描之间的匹配关系估计机器人运动并更新地图，因此实车运行时应保持低速、平稳和足够覆盖。操作上通常先绕场地边缘行驶，再补充中间区域和障碍物附近视角，使边界和障碍物轮廓都能被多次观测。
+
+建图过程中需要重点观察 RViz 中的 Map 和 LaserScan。如果激光点与地图边界逐渐贴合，说明扫描匹配正常；如果墙面出现双层或弯曲，可能是雷达安装方向、TF、运动速度或参数设置存在问题。实车场景中人员移动、临时物体和玻璃反射都会造成噪声，因此最终地图应以稳定墙体和固定障碍物为主。
+
+\subsection{地图保存与使用}
+
+地图质量满足要求后，使用：
+
+\begin{verbatim}
+cd src/ebot_bringup/maps
+rosrun map_server map_saver -f nav
+\end{verbatim}
+
+保存得到 \verb|nav.pgm| 与 \verb|nav.yaml|。\verb|nav.pgm| 是灰度栅格图，黑色代表障碍物，白色代表空闲区域，灰色代表未知区域；\verb|nav.yaml| 记录图像文件、分辨率、地图原点、占据阈值和空闲阈值。本项目当前 \verb|nav.yaml| 中 \verb|resolution| 为 0.050000，\verb|occupied_thresh| 为 0.65，\verb|free_thresh| 为 0.196。
+
+这张地图在后续实验中不再由 SLAM 节点动态生成，而是由 \verb|map_server| 作为静态地图发布。需要说明的是，实验 4 的定位截图使用的是此前构建的一张定位地图，用于说明 AMCL 初始化和粒子云跟踪流程；后续路径规划与综合导航实验为了获得更完整的实车环境覆盖，又重新构建了一张地图。因此，本综合报告关注“建图、定位、导航”的方法链路，而不把实验 4 截图中的定位地图与实验 5 导航地图强行视为同一张。
+
+\section{怎么定位}
+
+\subsection{地图加载与 AMCL 启动}
+
+定位阶段使用：
+
+\begin{verbatim}
+roslaunch ebot_bringup bringup.launch
+roslaunch ebot_bringup test_amcl.launch
+rviz
+\end{verbatim}
+
+\verb|test_amcl.launch| 首先启动 \verb|map_server|，从 \verb|nav.yaml| 加载静态地图并发布 \verb|/map|；随后启动 RF2O 激光里程计和 AMCL。RF2O 根据连续激光扫描估计机器人在 \verb|odom| 坐标系中的局部运动，AMCL 根据静态地图和激光扫描估计机器人在 \verb|map| 中的位置。两者合起来形成 \verb|map -> odom -> base_footprint|。本节定位截图采用此前定位地图展示 AMCL 流程，后续导航部分采用重新建图得到的实车地图。
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab4_flow_000006.jpg}
+    \caption{地图与激光扫描显示}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab4_initial_pose_arrow.png}
+    \caption{设置初始位姿}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab4_flow_000040.jpg}
+    \caption{初始位姿确认}
+  \end{subfigure}
+
+  \vspace{0.6em}
+
+  \begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab4_localization_interface_01.png}
+    \caption{定位界面状态一}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab4_localization_interface_02.png}
+    \caption{定位界面状态二}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab4_localization_interface_03.png}
+    \caption{定位界面状态三}
+  \end{subfigure}
+  \caption{定位界面截图。}
+\end{figure}
+
+\subsection{粒子滤波定位}
+
+AMCL 的粒子云可以理解为一组机器人位置假设。初始时，如果机器人位姿不确定，粒子云会比较分散；使用 RViz 的 \verb|2D Pose Estimate| 给出初始位姿后，粒子会围绕估计位姿重新分布。机器人继续移动时，AMCL 使用运动模型传播粒子，再用激光观测模型给粒子打分。那些能让激光扫描与地图障碍物边界匹配的粒子权重更高，粒子云会在后续观测中继续调整。定位界面中的地图、激光扫描、TF 和机器人位姿用于共同判断 AMCL 是否进入稳定定位状态。
+
+定位是否可靠不能只看机器人模型的位置，还要同时看三项指标：粒子云是否逐步向合理区域集中，激光扫描是否贴合地图边界，TF 是否连续稳定。若粒子云仍然大范围分布，说明定位还处于调整阶段，需要继续低速移动并增加观测角度；若激光整体旋转 180 度或有明显偏移，通常要检查 \verb|laser_link| 静态 TF 和雷达驱动参数。
+
+\subsection{定位对导航的意义}
+
+导航目标通常在 \verb|map| 坐标系下给出，全局路径也在地图坐标系中计算。AMCL 的作用就是不断给出机器人在 \verb|map| 中的当前位姿，使全局规划器知道路径起点。如果定位漂移，机器人可能以为自己在走廊另一侧，规划出的路线就会偏离真实环境；如果定位跳变，局部规划器会突然收到错误位姿，导致路径跟踪不稳定。因此实验 5 开始前，必须先确认激光与地图边界基本贴合、TF 连续稳定，并尽量让粒子云分布进一步集中。
+
+\section{怎么 Navigation}
+
+\subsection{导航启动链路}
+
+完整导航使用：
+
+\begin{verbatim}
+roslaunch ebot_bringup bringup.launch
+roslaunch ebot_bringup test_nav.launch
+rviz
+\end{verbatim}
+
+\verb|test_nav.launch| 先复用定位链路，再启动 \verb|nav02_path.launch| 中的 \verb|move_base|。\verb|move_base| 加载 \verb|costmap_common_params.yaml|、\verb|global_costmap_params.yaml|、\verb|local_costmap_params.yaml|、\verb|base_local_planner_params.yaml| 和 \verb|move_base_params.yaml|。这些参数共同决定机器人如何把地图、激光、定位和目标点转化为速度命令。
+
+\subsection{全局规划}
+
+在 RViz 中使用 \verb|2D Nav Goal| 后，目标位姿会发布到 \verb|/move_base_simple/goal|。\verb|move_base| 根据 AMCL 当前位姿确定起点，根据目标点确定终点，然后在全局代价地图上调用全局规划器。全局代价地图的坐标系为 \verb|map|，\verb|static_map: true|，因此会使用实验 3 保存的静态地图。障碍物周围的膨胀层会让规划路径与墙体保持一定距离，避免机器人贴边通行。
+
+全局路径解决的是宏观可达性问题。它会绕开地图中已知障碍物，给出一条大方向合理的路线，但它不直接控制机器人底盘，也无法单独处理运行中新出现的障碍物。实车实验中，RViz 画面用于观察目标点、机器人位姿、激光扫描和路径之间是否一致，实际运动则由底盘执行 \verb|/cmd_vel| 完成。
+
+\subsection{局部规划与速度控制}
+
+局部代价地图使用 \verb|odom| 作为坐标系，开启 \verb|rolling_window|，窗口随机器人移动而移动。它持续融合 \verb|/scan|，把机器人附近新出现的障碍物写入地图，并清除已经不在扫描中的障碍物。局部规划器 \verb|TrajectoryPlannerROS| 在速度空间中采样多组线速度和角速度，根据候选轨迹是否接近全局路径、是否远离障碍物、是否朝向目标等指标评分，最后发布 \verb|/cmd_vel|。
+
+本项目参数中 \verb|max_vel_x| 为 0.6，\verb|max_vel_theta| 为 1.5，控制频率为 10 Hz，\verb|xy_goal_tolerance| 为 0.15，\verb|yaw_goal_tolerance| 为 0.10。这些参数限制了机器人速度范围和到达目标的判断标准。若速度过高，实车容易因惯性、延迟或地面摩擦导致局部规划跟踪不稳；若容差过小，机器人可能在目标附近反复调整。
+
+\subsection{实车导航过程}
+
+实车导航过程主要从两个角度验证：一是 RViz 中目标发布、路径跟踪和机器人位姿随时间变化，二是实车视频中小车在真实场地中的运动状态。RViz 侧反映导航栈内部状态，实车侧反映底盘执行结果。两者同时成立，才能说明从定位、规划到速度控制的链路已经闭合。
+
+\section{实车综合流程复盘}
+
+实际操作时，本组按“先可视化、再建图、再定位、最后导航”的顺序逐步闭合系统。第一步确认雷达 \verb|/scan| 正常、机器人模型和 TF 能在 RViz 中显示；第二步启动 Hector 建图，低速遥控小车覆盖场地并保存 \verb|nav| 地图；第三步关闭建图节点，启动 \verb|map_server| 和 AMCL，在 RViz 中设置初始位姿，并通过低速移动观察粒子云和激光地图贴合情况；第四步启动 \verb|move_base|，发布导航目标，观察全局路径、局部路径和代价地图；第五步对照实车视频检查小车是否按规划方向运动，确认 RViz 内部状态与底盘实际执行基本一致。
+
+实验视频分别记录了实车运行和 RViz 导航过程。实车画面展示小车在场地中的实际运动状态，RViz 画面展示目标发布、路径生成、局部跟踪和导航执行过程。两类画面相互对应，可以同时说明机器人实际运动与导航系统内部状态。
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab5_nav_video_0004.jpg}
+    \caption{RViz 中发布导航目标}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab5_nav_video_0020.jpg}
+    \caption{路径跟踪与局部调整}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{lab5_nav_video_0031.jpg}
+    \caption{接近目标区域}
+  \end{subfigure}
+
+  \vspace{0.4em}
+  \begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{real_process_01.jpg}
+    \caption{实车起始位置}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{real_process_05.jpg}
+    \caption{实车沿场地边缘运动}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{real_process_09.jpg}
+    \caption{实车进入开阔区域}
+  \end{subfigure}
+  \caption{综合实验实车运行与 RViz 导航流程。}
+\end{figure}
+
+\section{进阶实验}
+
+\begin{enumerate}
+  \item \textbf{代价地图参数对比。}
+  对 \verb|inflation_radius| 和 \verb|cost_scaling_factor| 进行调参对比。膨胀半径较大时，障碍物周围高代价区域更宽，机器人会更主动远离障碍物，路径更保守、安全，但狭窄通道通过能力下降；膨胀半径较小时，机器人更容易贴近障碍物行驶，路径更激进，通过窄通道能力更强，但安全裕度降低。\verb|cost_scaling_factor| 越大，代价衰减越快，影响范围更窄，通常更激进；越小则代价衰减更慢，机器人更早受到障碍物影响，通常更偏保守。
+
+  \item \textbf{动态避障功能测试。}
+  在机器人导航过程中人为放置或移动障碍物，观察局部代价地图是否实时更新。实验中机器人能够识别路径上的新增障碍物，触发局部重规划，绕开障碍后继续向目标点运动，说明导航系统具备动态避障能力。
+
+  \item \textbf{异常处理与恢复验证。}
+  将机器人放置到不可达区域，或设置一个被障碍物完全包围的目标点，观察 \verb|move_base| 的状态变化。实验中机器人无法生成有效路径时会停止运动或进入恢复状态，说明系统能够对导航失败场景进行反馈与处理。
+\end{enumerate}
+
+\section{主要问题与调试经验}
+
+第一，TF 是最容易被忽略但影响最大的部分。建图时雷达 TF 错误会让地图重影，定位时 TF 错误会让粒子云无法收敛，导航时 TF 错误会让代价地图和机器人位置错开。因此每个阶段都应先在 RViz 中检查 TF 和 LaserScan。
+
+第二，地图质量决定后续上限。墙体不连续、障碍物重影、场地中临时人员留下的噪声点，都会降低 AMCL 的匹配质量，也会让全局规划绕行不必要区域。实车建图时低速、覆盖完整、多角度观察比快速跑完整个场地更重要。
+
+第三，定位需要给初值并让机器人运动。AMCL 不是一次性计算出精确位置，而是在运动和观测中逐步收敛。导航前应确认激光点贴合地图边界，否则即使能生成路径，机器人执行时也可能偏离。
+
+第四，导航参数需要考虑实车速度和安全距离。\verb|inflation_radius|、\verb|robot_radius|、最大速度、控制频率和目标容差都会影响实际效果。实车运行中如果安全半径过小、速度过高或目标容差过紧，机器人可能在窄区域附近出现频繁调整，因此实车参数应偏保守。
+
+\section{综合结论}
+
+通过实验 3、4、5 的连续实现，本项目完成了一条完整的移动机器人实车导航链路。实验 3 通过激光 SLAM 构建并保存静态栅格地图；实验 4 在静态地图上使用 AMCL 完成全局定位，使机器人能够知道自己在地图中的位置；实验 5 基于定位结果和代价地图启动 \verb|move_base|，实现目标点发布、路径跟踪和实车运动执行。
+
+综合来看，移动机器人导航不是单个算法的结果，而是感知、坐标变换、地图、定位、规划和控制之间的系统协作。\verb|/scan| 提供环境观测，TF 提供空间关系，地图提供全局约束，AMCL 提供当前位姿，代价地图把环境转化为规划可用的数据结构，规划器把目标转化为路径和速度指令，底盘最终执行 \verb|/cmd_vel|。只有这些模块同时正确，机器人才能从“能看到环境”进一步做到“知道自己在哪”，最终做到“能自主到达目标点”。
+
+\end{document}
